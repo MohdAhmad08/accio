@@ -1,0 +1,83 @@
+Question,Business question,Answer,Query
+1,How many delivered orders are there after cleaning (all 16 weeks)?,"316,981","SELECT COUNT(*) AS delivered_orders
+FROM cleaned_delivered_orders;"
+2,Net GMV by city since launch (ranked),"Bengaluru: ₹32,123,771.74; Mumbai: ₹29,164,027.49; Gurugram: ₹17,017,372.66; Hyderabad: ₹16,815,852.52","SELECT city_norm AS city,
+       SUM(gmv) - SUM(refund_gmv) AS net_gmv_inr
+FROM cleaned_delivered_orders
+WHERE dt >= TIMESTAMP '2026-09-28 00:00:00'
+GROUP BY city_norm
+ORDER BY net_gmv_inr DESC;"
+3,Share of orders since launch that are night orders,16.89%,"SELECT 100.0 * SUM(CASE WHEN is_night THEN 1 ELSE 0 END) / COUNT(*) AS night_order_share_pct
+FROM cleaned_delivered_orders
+WHERE dt >= TIMESTAMP '2026-09-28 00:00:00';"
+4,Average order value (GMV) of night and day orders,Night ₹475.08; Day ₹575.30,"SELECT CASE WHEN is_night THEN 'Night' ELSE 'Day' END AS period,
+       AVG(gmv) AS average_order_value_inr
+FROM cleaned_delivered_orders
+WHERE dt >= TIMESTAMP '2026-09-28 00:00:00'
+GROUP BY is_night;"
+5,On-time % for night and day orders,Night 80.31%; Day 66.58%,"SELECT CASE WHEN is_night THEN 'Night' ELSE 'Day' END AS period,
+       100.0 * AVG(CASE WHEN delivered_minutes <= promised_minutes THEN 1.0 ELSE 0.0 END) AS on_time_pct
+FROM cleaned_delivered_orders
+WHERE dt >= TIMESTAMP '2026-09-28 00:00:00'
+GROUP BY is_night;"
+6,Contribution margin per order for night and day,Night −₹21.52; Day ₹97.17,"WITH fixed_cost AS (
+  SELECT SUM(night_store_cost_inr) AS total_night_store_cost
+  FROM night_store_calendar
+)
+SELECT CASE WHEN o.is_night THEN 'Night' ELSE 'Day' END AS period,
+       (SUM(o.variable_cm) - CASE WHEN o.is_night THEN f.total_night_store_cost ELSE 0 END)
+       / COUNT(*) AS contribution_margin_per_order_inr
+FROM cleaned_delivered_orders o CROSS JOIN fixed_cost f
+WHERE o.dt >= TIMESTAMP '2026-09-28 00:00:00'
+GROUP BY o.is_night, f.total_night_store_cost;"
+7,City with most negative contribution margin per night order,Hyderabad: −₹52.14,"WITH city_fixed AS (
+  SELECT city, SUM(night_store_cost_inr) AS fixed_cost
+  FROM night_store_calendar GROUP BY city
+)
+SELECT o.city_norm AS city,
+       (SUM(o.variable_cm) - c.fixed_cost) / COUNT(*) AS night_cm_per_order_inr
+FROM cleaned_delivered_orders o
+JOIN city_fixed c ON c.city = o.city_norm
+WHERE o.dt >= TIMESTAMP '2026-09-28 00:00:00' AND o.is_night
+GROUP BY o.city_norm, c.fixed_cost
+ORDER BY night_cm_per_order_inr ASC
+LIMIT 1;"
+8,Night repeat rate,"85.72% (7,687/8,968 customers)","WITH customer_night_orders AS (
+  SELECT customer_id, COUNT(*) AS night_orders
+  FROM cleaned_delivered_orders
+  WHERE dt >= TIMESTAMP '2026-09-28 00:00:00' AND is_night
+  GROUP BY customer_id
+)
+SELECT 100.0 * SUM(CASE WHEN night_orders >= 2 THEN 1 ELSE 0 END) / COUNT(*) AS night_repeat_rate_pct
+FROM customer_night_orders;"
+9,Refund rate for night and day,Night 2.72%; Day 1.81%,"SELECT CASE WHEN is_night THEN 'Night' ELSE 'Day' END AS period,
+       100.0 * SUM(refund_gmv) / SUM(gmv) AS refund_rate_pct
+FROM cleaned_delivered_orders
+WHERE dt >= TIMESTAMP '2026-09-28 00:00:00'
+GROUP BY is_night;"
+10,Duplicate order rows removed,"3,702","SELECT COUNT(*) - COUNT(DISTINCT order_id) AS duplicate_rows_removed
+FROM raw_orders;"
+11,Raw rows with UTC timestamps,"102,224","SELECT COUNT(*) AS utc_timestamp_rows
+FROM raw_orders
+WHERE RIGHT(created_at, 1) = 'Z';"
+12,Night orders per assigned user and % lift,Free delivery 0.7467; Control 0.6501; Lift 14.85%,"WITH customer_night_orders AS (
+  SELECT customer_id, COUNT(*) AS night_orders
+  FROM cleaned_delivered_orders
+  WHERE dt >= TIMESTAMP '2026-09-28 00:00:00' AND is_night
+  GROUP BY customer_id
+), user_level AS (
+  SELECT a.customer_id, a.experiment_group, COALESCE(n.night_orders, 0) AS night_orders
+  FROM experiment_assignment a
+  LEFT JOIN customer_night_orders n USING (customer_id)
+), rates AS (
+  SELECT experiment_group, AVG(night_orders * 1.0) AS night_orders_per_assigned_user
+  FROM user_level GROUP BY experiment_group
+)
+SELECT
+  MAX(CASE WHEN experiment_group='free_delivery' THEN night_orders_per_assigned_user END) AS free_delivery_orders_per_user,
+  MAX(CASE WHEN experiment_group='control' THEN night_orders_per_assigned_user END) AS control_orders_per_user,
+  100.0 * (
+    MAX(CASE WHEN experiment_group='free_delivery' THEN night_orders_per_assigned_user END) /
+    MAX(CASE WHEN experiment_group='control' THEN night_orders_per_assigned_user END) - 1
+  ) AS lift_pct
+FROM rates;"
